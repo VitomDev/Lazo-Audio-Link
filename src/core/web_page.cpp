@@ -146,6 +146,9 @@ R"LAZO(<script>
 'use strict';
 const $ = s => document.querySelector(s);
 let ctx = null, ws = null, node = null, running = false, failures = 0, retry = 0;
+let starts = 0;                   // taps on Listen: only the last one goes on
+let attempt = 0;                  // connections: events of older ones are ignored
+let checkingLink = false;
 let rate = 48000, channels = 2;
 let underruns = 0, skips = 0, level = 0;
 const MIN_TARGET = 0.04, MAX_TARGET = 0.3;
@@ -207,7 +210,7 @@ $('#saver').onchange = e => {
   saver = e.target.checked;
   storageSet('lazo.saver', saver ? '1' : '0');
   // The PC sends the other stream on a new connection.
-  if (running && ws) { const old = ws; ws = null; old.onclose = null; old.close(); connect(); }
+  if (running && ws) connect();
 };
 
 function setStatus(text, cls = '') { const s = $('#status'); s.textContent = text; s.className = cls; }
@@ -227,6 +230,7 @@ function resetRing() {
 
 $('#listen').onclick = async () => {
   if (running) return stop();
+  const start = ++starts;
   running = true; failures = 0;
   setButton(true);
   $('#expired').style.display = 'none';
@@ -245,6 +249,8 @@ $('#listen').onclick = async () => {
     window._lazoNode = node;      // Safari must not collect it
   }
   await ctx.resume();
+  // Stopped, or stopped and started again, meanwhile.
+  if (!running || start !== starts) return;
   // Unlocks audio on iOS: an empty buffer played from the tap.
   const s = ctx.createBufferSource(); s.buffer = ctx.createBuffer(1, 1, ctx.sampleRate);
   s.connect(ctx.destination); s.start();
@@ -255,20 +261,32 @@ $('#listen').onclick = async () => {
 
 function stop() {
   running = false;
-  clearTimeout(retry);
+  disconnect();
   setButton(false);
-  if (ws) { ws.onclose = null; ws.close(); ws = null; }
   if (ctx) ctx.suspend();
   setStatus('Stopped');
 }
 
+// Ends the current connection and any retry on its way, so there is never
+// more than one: two would mix their packets in the buffer.
+function disconnect() {
+  clearTimeout(retry);
+  attempt++;
+  const old = ws;
+  ws = null;
+  if (old) old.close();
+}
+
 function connect() {
   if (!running) return;
+  disconnect();
+  const current = attempt;
   setStatus(failures ? 'Reconnecting…' : 'Connecting…', failures ? 'bad' : '');
   const socket = new WebSocket(`ws://${location.host}/ws${location.search}${saver ? '&q=saver' : ''}`);
   ws = socket;
   socket.binaryType = 'arraybuffer';
   socket.onmessage = e => {
+    if (current !== attempt) return;
     if (typeof e.data === 'string') {
       const cfg = JSON.parse(e.data);
       rate = cfg.rate; channels = cfg.channels;
@@ -283,14 +301,16 @@ function connect() {
     push(e.data);
   };
   socket.onclose = () => {
-    if (ws !== socket || !running) return;
+    if (current !== attempt || !running) return;
     failures++;
     setStatus('Reconnecting…', 'bad');
-    // Several failures in a row: the PC may have a new link.
-    if (failures === 3) {
+    // Several failures in a row: the PC may have a new link, or get one
+    // later (it was off, say), so every failure from here on asks.
+    if (failures >= 3 && !checkingLink) {
+      checkingLink = true;
       fetch('/api/ping' + location.search, { cache: 'no-store' }).then(r => {
-        if (r.status === 403) { stop(); showExpired(); }
-      }).catch(() => {});
+        if (r.status === 403 && failures) { stop(); showExpired(); }
+      }).catch(() => {}).finally(() => { checkingLink = false; });
     }
     retry = setTimeout(connect, 1000);
   };
