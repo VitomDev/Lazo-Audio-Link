@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <functional>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -23,8 +24,9 @@ std::vector<OutputDevice> EnumerateOutputs();
 std::wstring DefaultOutputId();
 std::wstring OutputName(const std::wstring& id);
 
-// The output's mute switch, the one in the Windows volume flyout.
-bool IsOutputMuted(const std::wstring& id);
+// The output's mute switch, the one in the Windows volume flyout. Only that
+// output's, never the default one in its place: nothing while it is away.
+std::optional<bool> OutputMuted(const std::wstring& id);
 bool SetOutputMuted(const std::wstring& id, bool muted);
 
 // An application with an audio session: one that plays, or played, sound.

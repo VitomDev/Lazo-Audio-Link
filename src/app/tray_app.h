@@ -3,6 +3,7 @@
 #include "app/main_window.h"
 #include "core/audio.h"
 #include "core/mdns.h"
+#include "core/mute.h"
 #include "core/server.h"
 #include "core/settings.h"
 
@@ -46,6 +47,7 @@ private:
     // Asks the PC's user about each page that wants the new link.
     void AnswerLinkRequests();
     void UpdateMute();
+    // Gives back every output Lazo muted; those away now, when they return.
     void RestoreMute();
 
     void ShowWindow();
@@ -70,6 +72,7 @@ private:
     Settings settings_;
     Server server_;
     Capture capture_;
+    MuteKeeper mute_{OutputMuted, SetOutputMuted};
     MdnsResponder mdns_;
     std::string hostLabel_;  // lazo-<pc>, the stable link's name
     HICON idleIcon_ = nullptr;

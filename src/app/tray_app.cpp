@@ -450,24 +450,16 @@ CaptureSource TrayApp::Source() const {
 // loopback when the output is muted. With one application, its sound is
 // muted on the default output, where applications usually play.
 void TrayApp::UpdateMute() {
-    std::wstring wanted;
-    if (settings_.muteSpeakers && capture_.IsRunning()) {
-        wanted = Source().appExe.empty() ? capture_.DeviceId() : DefaultOutputId();
+    if (!settings_.muteSpeakers || !capture_.IsRunning()) {
+        RestoreMute();
+        return;
     }
-    if (wanted == settings_.mutedOutputId) return;
-    if (!wanted.empty() && IsOutputMuted(wanted)) return;  // muted by the user: leave it alone
-    RestoreMute();
-    if (!wanted.empty() && SetOutputMuted(wanted, true)) {
-        settings_.mutedOutputId = wanted;
-        settings_.Save();
-    }
+    const std::wstring wanted = Source().appExe.empty() ? capture_.DeviceId() : DefaultOutputId();
+    if (mute_.Update(settings_, wanted)) settings_.Save();
 }
 
 void TrayApp::RestoreMute() {
-    if (settings_.mutedOutputId.empty()) return;
-    SetOutputMuted(settings_.mutedOutputId, false);
-    settings_.mutedOutputId.clear();
-    settings_.Save();
+    if (mute_.Stop(settings_)) settings_.Save();
 }
 
 ViewState TrayApp::View() const {

@@ -57,6 +57,13 @@ Settings Settings::Load(const wchar_t* keyPath) {
     ReadString(key, L"AppName", settings.appName);
     if (ReadDword(key, L"StableLink", value)) settings.stableLink = value != 0;
     ReadString(key, L"MutedOutput", settings.mutedOutputId);
+    std::wstring pending;
+    ReadString(key, L"PendingUnmutes", pending);
+    for (size_t start = 0; start < pending.size();) {
+        const size_t end = std::min(pending.find(L'\n', start), pending.size());
+        if (end > start) settings.pendingUnmutes.push_back(pending.substr(start, end - start));
+        start = end + 1;
+    }
     std::wstring token;
     if (ReadString(key, L"Token", token) && IsValidToken(ToUtf8(token))) settings.token = ToUtf8(token);
     RegCloseKey(key);
@@ -68,6 +75,8 @@ bool Settings::Save(const wchar_t* keyPath) const {
     if (RegCreateKeyExW(HKEY_CURRENT_USER, keyPath, 0, nullptr, 0, KEY_WRITE, nullptr, &key, nullptr) != ERROR_SUCCESS) {
         return false;
     }
+    std::wstring pending;  // one id per line
+    for (const auto& id : pendingUnmutes) pending += id + L"\n";
     const bool saved = WriteDword(key, L"Port", static_cast<DWORD>(port)) &&
                        WriteDword(key, L"IdleStopMinutes", static_cast<DWORD>(idleStopMinutes)) &&
                        WriteDword(key, L"MuteSpeakers", muteSpeakers ? 1 : 0) &&
@@ -75,6 +84,7 @@ bool Settings::Save(const wchar_t* keyPath) const {
                        WriteDword(key, L"StableLink", stableLink ? 1 : 0) && WriteString(key, L"App", appExe) &&
                        WriteString(key, L"AppName", appName) &&
                        WriteString(key, L"Output", outputId) && WriteString(key, L"MutedOutput", mutedOutputId) &&
+                       WriteString(key, L"PendingUnmutes", pending) &&
                        WriteString(key, L"Token", FromUtf8(token));
     RegCloseKey(key);
     return saved;

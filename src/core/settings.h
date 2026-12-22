@@ -3,6 +3,7 @@
 #include <windows.h>
 
 #include <string>
+#include <vector>
 
 namespace lazo {
 
@@ -37,6 +38,9 @@ struct Settings {
     // The output Lazo muted, kept while it is muted so that a crash can be
     // undone on the next start.
     std::wstring mutedOutputId;
+    // Outputs Lazo muted that were away (unplugged, turned off) when it was
+    // time to give them back: unmuted as soon as they return.
+    std::vector<std::wstring> pendingUnmutes;
 
     // `keyPath` is relative to HKEY_CURRENT_USER; tests use a scratch key.
     static Settings Load(const wchar_t* keyPath = kSettingsKey);

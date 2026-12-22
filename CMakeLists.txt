@@ -31,6 +31,7 @@ add_library(lazocore STATIC
     src/core/audio.cpp
     src/core/http.cpp
     src/core/mdns.cpp
+    src/core/mute.cpp
     src/core/network.cpp
     src/core/paths.cpp
     src/core/pcm.cpp

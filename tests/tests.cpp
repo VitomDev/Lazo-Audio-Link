@@ -9,6 +9,7 @@
 #include "core/audio.h"
 #include "core/http.h"
 #include "core/mdns.h"
+#include "core/mute.h"
 #include "core/network.h"
 #include "core/pcm.h"
 #include "core/qr.h"
@@ -33,6 +34,7 @@
 #include <filesystem>
 #include <functional>
 #include <iostream>
+#include <map>
 #include <memory>
 #include <string>
 #include <thread>
@@ -776,6 +778,7 @@ TEST(SavesSettings) {
     settings.notifyConnections = false;
     settings.token = kToken;
     settings.mutedOutputId = L"{0.0.0.00000000}.{def}";
+    settings.pendingUnmutes = {L"{0.0.0.00000000}.{one}", L"{0.0.0.00000000}.{two}"};
     settings.appExe = L"chrome.exe";
     settings.appName = L"Google Chrome";
     settings.stableLink = false;
@@ -783,6 +786,7 @@ TEST(SavesSettings) {
     const Settings loaded = Settings::Load(kTestSettingsKey);
     CHECK(loaded.port == 9000 && loaded.outputId == settings.outputId && loaded.idleStopMinutes == 30 &&
           loaded.muteSpeakers && !loaded.notifyConnections && loaded.token == kToken && loaded.mutedOutputId == settings.mutedOutputId &&
+          loaded.pendingUnmutes == settings.pendingUnmutes &&
           loaded.appExe == L"chrome.exe" && loaded.appName == L"Google Chrome" && !loaded.stableLink);
 
     // Values out of range fall back to the defaults.
@@ -793,6 +797,86 @@ TEST(SavesSettings) {
     const Settings fixed = Settings::Load(kTestSettingsKey);
     CHECK(fixed.port == kDefaultPort && fixed.idleStopMinutes == 0 && fixed.token.empty());
     RegDeleteTreeW(HKEY_CURRENT_USER, kTestSettingsKey);
+}
+
+// Outputs that can be unplugged: absent ones are not in the map.
+struct FakeOutputs {
+    std::map<std::wstring, bool> muted;
+    Settings settings;
+    MuteKeeper keeper = Keeper();
+
+    MuteKeeper Keeper() {
+        return MuteKeeper(
+            [this](const std::wstring& id) -> std::optional<bool> {
+                const auto found = muted.find(id);
+                if (found == muted.end()) return std::nullopt;
+                return found->second;
+            },
+            [this](const std::wstring& id, bool value) {
+                if (!muted.contains(id)) return false;
+                muted[id] = value;
+                return true;
+            });
+    }
+};
+
+TEST(MutesAndGivesBackTheOutput) {
+    FakeOutputs pc{{{L"speakers", false}, {L"hdmi", false}}};
+    CHECK(pc.keeper.Update(pc.settings, L"speakers"));
+    CHECK(pc.muted[L"speakers"] && !pc.muted[L"hdmi"] && pc.settings.mutedOutputId == L"speakers");
+    CHECK(!pc.keeper.Update(pc.settings, L"speakers"));  // nothing new to save
+    CHECK(pc.keeper.Update(pc.settings, L"hdmi"));       // the default output changed
+    CHECK(!pc.muted[L"speakers"] && pc.muted[L"hdmi"]);
+    CHECK(pc.keeper.Stop(pc.settings));
+    CHECK(!pc.muted[L"hdmi"] && pc.settings.mutedOutputId.empty() && pc.settings.pendingUnmutes.empty());
+    CHECK(!pc.keeper.Stop(pc.settings));
+}
+
+TEST(GivesBackAnOutputThatWasAway) {
+    FakeOutputs pc{{{L"usb", false}, {L"speakers", false}}};
+    pc.keeper.Update(pc.settings, L"usb");
+    pc.muted.erase(L"usb");  // unplugged while muted
+    CHECK(pc.keeper.Stop(pc.settings));
+    CHECK(!pc.muted[L"speakers"]);
+    CHECK(pc.settings.mutedOutputId.empty() && pc.settings.pendingUnmutes == std::vector<std::wstring>{L"usb"});
+    // Lazo starts again, and later the output is back, still muted.
+    pc.keeper = pc.Keeper();
+    CHECK(!pc.keeper.Stop(pc.settings));
+    pc.muted[L"usb"] = true;
+    CHECK(pc.keeper.Stop(pc.settings));
+    CHECK(!pc.muted[L"usb"] && pc.settings.pendingUnmutes.empty());
+    // From then on its mute is the user's.
+    pc.muted[L"usb"] = true;
+    CHECK(!pc.keeper.Stop(pc.settings) && pc.muted[L"usb"]);
+}
+
+TEST(KeepsAnOutputMutedWhenItReturnsWhileListening) {
+    FakeOutputs pc{{{L"usb", false}}};
+    pc.keeper.Update(pc.settings, L"usb");
+    pc.muted.erase(L"usb");
+    pc.keeper.Update(pc.settings, L"");
+    pc.muted[L"usb"] = true;
+    pc.keeper.Update(pc.settings, L"usb");
+    CHECK(pc.muted[L"usb"] && pc.settings.mutedOutputId == L"usb" && pc.settings.pendingUnmutes.empty());
+    pc.keeper.Stop(pc.settings);
+    CHECK(!pc.muted[L"usb"]);
+}
+
+TEST(RespectsTheUsersMute) {
+    FakeOutputs pc{{{L"speakers", true}, {L"hdmi", false}}};
+    // Muted before Lazo came: it stays so afterwards.
+    CHECK(!pc.keeper.Update(pc.settings, L"speakers"));
+    CHECK(!pc.keeper.Stop(pc.settings) && pc.muted[L"speakers"]);
+    // Unmuted by the user while listening: not muted again...
+    pc.keeper.Update(pc.settings, L"hdmi");
+    pc.muted[L"hdmi"] = false;
+    CHECK(pc.keeper.Update(pc.settings, L"hdmi") && pc.settings.mutedOutputId.empty());
+    CHECK(!pc.keeper.Update(pc.settings, L"hdmi") && !pc.muted[L"hdmi"]);
+    // ...and if the user mutes it then, it is not given back either.
+    pc.muted[L"hdmi"] = true;
+    pc.keeper.Update(pc.settings, L"hdmi");
+    pc.keeper.Stop(pc.settings);
+    CHECK(pc.muted[L"hdmi"]);
 }
 
 TEST(TogglesAutostart) {

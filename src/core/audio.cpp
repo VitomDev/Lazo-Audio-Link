@@ -75,15 +75,20 @@ std::wstring FriendlyName(IMMDevice* device) {
     return name;
 }
 
+// Exactly that output, if it is active.
+IMMDevice* OpenActiveOutput(IMMDeviceEnumerator* enumerator, const std::wstring& id) {
+    IMMDevice* device = nullptr;
+    if (id.empty() || FAILED(enumerator->GetDevice(id.c_str(), &device))) return nullptr;
+    DWORD state = 0;
+    if (SUCCEEDED(device->GetState(&state)) && state == DEVICE_STATE_ACTIVE) return device;
+    device->Release();
+    return nullptr;
+}
+
 // The chosen output when it is active, otherwise the default one.
 IMMDevice* OpenOutput(IMMDeviceEnumerator* enumerator, const std::wstring& id) {
+    if (IMMDevice* chosen = OpenActiveOutput(enumerator, id)) return chosen;
     IMMDevice* device = nullptr;
-    if (!id.empty() && SUCCEEDED(enumerator->GetDevice(id.c_str(), &device))) {
-        DWORD state = 0;
-        if (SUCCEEDED(device->GetState(&state)) && state == DEVICE_STATE_ACTIVE) return device;
-        device->Release();
-        device = nullptr;
-    }
     if (FAILED(enumerator->GetDefaultAudioEndpoint(eRender, eConsole, &device))) return nullptr;
     return device;
 }
@@ -93,7 +98,7 @@ IAudioEndpointVolume* OpenVolume(const std::wstring& id) {
     enumerator.p = CreateEnumerator();
     if (!enumerator) return nullptr;
     Com<IMMDevice> device;
-    device.p = OpenOutput(enumerator.p, id);
+    device.p = OpenActiveOutput(enumerator.p, id);
     if (!device) return nullptr;
     IAudioEndpointVolume* volume = nullptr;
     device->Activate(__uuidof(IAudioEndpointVolume), CLSCTX_ALL, nullptr, reinterpret_cast<void**>(&volume));
@@ -268,11 +273,12 @@ std::wstring OutputName(const std::wstring& id) {
     return FriendlyName(device.p);
 }
 
-bool IsOutputMuted(const std::wstring& id) {
+std::optional<bool> OutputMuted(const std::wstring& id) {
     Com<IAudioEndpointVolume> volume;
     volume.p = OpenVolume(id);
     BOOL muted = FALSE;
-    return volume && SUCCEEDED(volume->GetMute(&muted)) && muted;
+    if (!volume || FAILED(volume->GetMute(&muted))) return std::nullopt;
+    return muted != FALSE;
 }
 
 bool SetOutputMuted(const std::wstring& id, bool muted) {
