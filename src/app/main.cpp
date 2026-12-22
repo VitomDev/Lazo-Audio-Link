@@ -14,7 +14,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int) {
     // One instance per user session. A second launch opens the running one's
     // window.
     HANDLE mutex = CreateMutexW(nullptr, TRUE, L"Local\\LazoAudioLink.SingleInstance");
-    if (GetLastError() == ERROR_ALREADY_EXISTS) {
+    // Access denied: the running one was started as administrator.
+    if (GetLastError() == ERROR_ALREADY_EXISTS || (!mutex && GetLastError() == ERROR_ACCESS_DENIED)) {
         if (HWND running = FindWindowW(lazo::kTrayWindowClass, nullptr); running && !startedInBackground) {
             AllowSetForegroundWindow(ASFW_ANY);
             PostMessageW(running, lazo::WM_APP_SHOW_WINDOW, 0, 0);
