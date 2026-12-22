@@ -31,9 +31,9 @@ constexpr size_t kMaxIncomingFrame = 4096;
 // Pages asking for the new link: how many may wait, and for how long.
 constexpr size_t kMaxLinkRequests = 4;
 constexpr DWORD kLinkRequestTimeoutMs = 60'000;
-// The wait after a refusal: a minute, doubling up to about an hour.
 constexpr ULONGLONG kRefusalWaitMs = 60'000;
-constexpr int kMaxRefusalDoublings = 6;
+constexpr ULONGLONG kMaxRefusalWaitMs = 10 * 60'000;
+constexpr ULONGLONG kForgetRefusalMs = 30 * 60'000;
 
 constexpr char kCommonHeaders[] =
     "Cache-Control: no-store\r\n"
@@ -265,6 +265,19 @@ std::optional<LinkRequest> Server::PendingLinkRequest() const {
     return std::nullopt;
 }
 
+void RefusalWaits::Refuse(uint32_t address, ULONGLONG now) {
+    std::erase_if(refusals_, [now](const auto& entry) { return now >= entry.second.until + kForgetRefusalMs; });
+    Refusal& refusal = refusals_[address];
+    // Four doublings are already past the longest wait.
+    refusal.until = now + std::min(kRefusalWaitMs << std::min(refusal.count, 4), kMaxRefusalWaitMs);
+    ++refusal.count;
+}
+
+ULONGLONG RefusalWaits::Remaining(uint32_t address, ULONGLONG now) const {
+    const auto found = refusals_.find(address);
+    return found != refusals_.end() && found->second.until > now ? found->second.until - now : 0;
+}
+
 bool Server::IsLinkRequestWaiting(uint32_t id) const {
     std::lock_guard lock(mutex_);
     return std::any_of(requests_.begin(), requests_.end(),
@@ -277,11 +290,9 @@ void Server::AnswerLinkRequest(uint32_t id, bool allow) {
         if (request->info.id != id || request->answer >= 0) continue;
         request->answer = allow ? 1 : 0;
         if (allow) {
-            refusals_.erase(request->info.address);
+            refusals_.Forget(request->info.address);
         } else {
-            Refusal& refusal = refusals_[request->info.address];
-            refusal.until = GetTickCount64() + (kRefusalWaitMs << std::min(refusal.count, kMaxRefusalDoublings));
-            ++refusal.count;
+            refusals_.Refuse(request->info.address, GetTickCount64());
         }
     }
     requestAnswered_.notify_all();
@@ -293,16 +304,19 @@ bool Server::HandleLinkRequest(SOCKET socket, const RequestHead& request, uint32
     const std::string port = ":" + std::to_string(port_);
     const std::string byAddress = ToUtf8(FormatIPv4(options_.address)) + port;
     const std::string byName = options_.hostName + port;
-    if (!IsFromOwnPage(request, {byAddress, byName})) return SendError(socket, 403);
+    if (!IsFromOwnPage(request, {byAddress, byName})) {
+        // A page opened through another name of the PC may be Lazo's, but so
+        // may one whose name was pointed here: refused, telling it why.
+        if (!IsFromOwnPage(request, {request.host})) return SendError(socket, 403);
+        return SendResponse(socket, 403, "application/json", "{\"error\":\"address\"}", false);
+    }
 
     auto pending = std::make_shared<PendingRequest>();
     bool busy = false;
     ULONGLONG waitMs = 0;
     {
         std::lock_guard lock(mutex_);
-        const auto refusal = refusals_.find(peer);
-        const ULONGLONG now = GetTickCount64();
-        if (refusal != refusals_.end() && refusal->second.until > now) waitMs = refusal->second.until - now;
+        waitMs = refusals_.Remaining(peer, GetTickCount64());
         // One question at a time per device, and a few at most: nobody can
         // bury the PC under dialogs.
         const bool asking = std::any_of(requests_.begin(), requests_.end(),

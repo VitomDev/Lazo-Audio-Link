@@ -59,6 +59,25 @@ struct ServerOptions {
     DWORD pongTimeoutMs = 60'000;
 };
 
+// How long a device waits before it may ask for the link again after a no: a
+// minute, doubling up to ten. Kept by address, which another device may get
+// later, so half an hour after the wait is over all is forgotten. Times are
+// GetTickCount64.
+class RefusalWaits {
+public:
+    void Refuse(uint32_t address, ULONGLONG now);
+    void Forget(uint32_t address) { refusals_.erase(address); }
+    // Milliseconds left, 0 when it may ask.
+    ULONGLONG Remaining(uint32_t address, ULONGLONG now) const;
+
+private:
+    struct Refusal {
+        int count = 0;
+        ULONGLONG until = 0;
+    };
+    std::map<uint32_t, Refusal> refusals_;
+};
+
 // The small HTTP and WebSocket server the phone talks to: it serves the page
 // and streams the audio to every phone listening. Every request must carry
 // the token; only peers on a private network are accepted. Windows sockets
@@ -114,10 +133,6 @@ public:
 private:
     struct Client;
     struct PendingRequest;
-    struct Refusal {
-        int count = 0;
-        ULONGLONG until = 0;  // GetTickCount64
-    };
     bool HandleLinkRequest(SOCKET socket, const RequestHead& request, uint32_t peer);
 
     void AcceptLoop();
@@ -150,7 +165,7 @@ private:
     ULONGLONG lastListening_ = 0;
     std::vector<std::shared_ptr<PendingRequest>> requests_;
     std::condition_variable requestAnswered_;
-    std::map<uint32_t, Refusal> refusals_;  // by address; a new link keeps them
+    RefusalWaits refusals_;  // a new link keeps them
 };
 
 }  // namespace lazo

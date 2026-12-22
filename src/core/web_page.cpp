@@ -341,7 +341,9 @@ $('#getLink').onclick = async () => {
       const { link } = await r.json();
       if (link) { linkNote('Opening the new link\u2026'); location.replace(link); return; }
     }
-    message = r.status === 403 ? 'The PC didn\u2019t allow it.'
+    const { error } = await r.json().catch(() => ({}));
+    message = error === 'address' ? 'Open this page with the address Lazo shows on the PC, then ask again.'
+            : r.status === 403 ? 'The PC didn\u2019t allow it.'
             : r.status === 408 ? 'No answer from the PC. Try again.'
             : r.status === 429 && r.headers.get('Retry-After') ? 'The PC didn\u2019t allow it. Wait a while before asking again.'
             : r.status === 429 ? 'The PC is already being asked. Answer it there.'

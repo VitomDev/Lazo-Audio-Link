@@ -922,8 +922,9 @@ TEST(ServerRequiresTheToken) {
     CHECK(icon.status == 200 && icon.body == "\x89PNG-test");
 }
 
-std::string Post(const std::string& target, int port, const std::string& origin = "http://127.0.0.1:18765") {
-    return "POST " + target + " HTTP/1.1\r\nHost: 127.0.0.1:" + std::to_string(port) + "\r\nOrigin: " + origin +
+std::string Post(const std::string& target, int port, const std::string& origin = "") {
+    const std::string host = "127.0.0.1:" + std::to_string(port);
+    return "POST " + target + " HTTP/1.1\r\nHost: " + host + "\r\nOrigin: " + (origin.empty() ? "http://" + host : origin) +
            "\r\nUser-Agent: Mozilla/5.0 (iPhone)\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
 }
 
@@ -990,8 +991,34 @@ TEST(ServerAsksOncePerDeviceAndGivesUpWhenStopped) {
 TEST(ServerIgnoresLinkRequestsFromOtherSites) {
     TestServer test;
     CHECK(Request(test.port(), Post("/api/link", test.port(), "http://evil.example")).status == 403);
-    CHECK(Request(test.port(), Post("/api/link", test.port(), "null")).status == 403);
+    const Response opaque = Request(test.port(), Post("/api/link", test.port(), "null"));
+    CHECK(opaque.status == 403 && opaque.body == "Forbidden");
+    // Through another name it is refused as well, but the page learns why.
+    for (const std::string host : {"my-pc:18765", "localhost:18765", "lazo-pc.local.:18765"}) {
+        const Response named = Request(test.port(), "POST /api/link HTTP/1.1\r\nHost: " + host + "\r\nOrigin: http://" + host +
+                                                        "\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        CHECK(named.status == 403 && named.body == "{\"error\":\"address\"}");
+    }
     CHECK(!test.server.PendingLinkRequest());
+}
+
+TEST(WaitsLongerAfterEachRefusal) {
+    constexpr ULONGLONG kMinute = 60'000;
+    RefusalWaits waits;
+    ULONGLONG now = 1000;
+    CHECK(waits.Remaining(1, now) == 0);
+    for (const ULONGLONG minutes : {1, 2, 4, 8, 10, 10, 10}) {
+        waits.Refuse(1, now);
+        CHECK(waits.Remaining(1, now) == minutes * kMinute && waits.Remaining(2, now) == 0);
+        now += minutes * kMinute;
+        CHECK(waits.Remaining(1, now) == 0);
+    }
+    // Quiet for half an hour: whoever has the address now starts over.
+    now += 30 * kMinute;
+    waits.Refuse(1, now);
+    CHECK(waits.Remaining(1, now) == kMinute);
+    waits.Forget(1);
+    CHECK(waits.Remaining(1, now) == 0);
 }
 
 TEST(ServerStopsAtOnceWithAStalledPhone) {
