@@ -208,8 +208,7 @@ struct WsClient {
 struct TestServer {
     Server server;
 
-    explicit TestServer(int port = 18765, const std::string& hostName = "") {
-        ServerOptions options;
+    explicit TestServer(int port = 18765, const std::string& hostName = "", ServerOptions options = {}) {
         options.hostName = hostName;
         options.address = kLoopback;
         options.port = port;
@@ -1012,6 +1011,43 @@ TEST(ServerMovesToTheNextFreePort) {
     TestServer second(18800);
     CHECK(first.port() == 18800);
     CHECK(second.port() == 18801);
+}
+
+TEST(ServerLimitsConnectionsPerDevice) {
+    TestServer test;
+    std::vector<SOCKET> idle;
+    for (int i = 0; i < 12; ++i) idle.push_back(Connect(test.port()));
+    // The thirteenth is closed without an answer...
+    CHECK(Request(test.port(), Get("/favicon.ico")).status == 0);
+    // ...and there is room again once one of the others leaves.
+    closesocket(idle.back());
+    idle.pop_back();
+    CHECK(WaitFor([&] { return Request(test.port(), Get("/favicon.ico")).status == 200; }));
+    for (const SOCKET connection : idle) closesocket(connection);
+}
+
+TEST(ServerDropsEndlessHeaders) {
+    ServerOptions options;
+    options.headTimeoutMs = 400;
+    TestServer test(18765, "", options);
+    SOCKET connection = Connect(test.port());
+    // Waiting before a request is fine.
+    Sleep(600);
+    const ULONGLONG start = GetTickCount64();
+    const DWORD timeout = 50;
+    setsockopt(connection, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout));
+    send(connection, "GET / HTTP/1.1\r\nX: ", 19, 0);
+    bool closed = false;
+    while (!closed && GetTickCount64() - start < 5000) {
+        // One more byte of a header that never ends.
+        send(connection, "a", 1, 0);
+        char byte;
+        const int received = recv(connection, &byte, 1, 0);
+        closed = received == 0 || (received < 0 && WSAGetLastError() != WSAETIMEDOUT);
+    }
+    closesocket(connection);
+    CHECK(closed);
+    CHECK(GetTickCount64() - start >= 350 && GetTickCount64() - start < 3000);
 }
 
 TEST(ServerTracksListeningTime) {

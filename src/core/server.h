@@ -10,10 +10,10 @@
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
-#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -51,6 +51,8 @@ struct ServerOptions {
     std::wstring pcName;
     std::string touchIcon;       // PNG for the phone's home screen, may be empty
     bool allowLoopback = false;  // tests talk to 127.0.0.1
+    // From the first byte of a request to the end of its headers.
+    DWORD headTimeoutMs = 10'000;
 };
 
 // The small HTTP and WebSocket server the phone talks to: it serves the page
@@ -108,6 +110,8 @@ private:
 
     void AcceptLoop();
     void Serve(SOCKET socket, uint32_t peer);
+    // Reads until the blank line after the headers; npos when they never come.
+    size_t ReceiveHead(SOCKET socket, std::string& buffer) const;
     bool Handle(SOCKET socket, const RequestHead& request, uint32_t peer);
     void ServeWebSocket(SOCKET socket, const RequestHead& request, uint32_t peer);
     std::string ConfigFrame(bool saver) const;  // needs mutex_
@@ -124,7 +128,7 @@ private:
 
     mutable std::mutex mutex_;
     std::condition_variable idle_;
-    std::set<SOCKET> connections_;
+    std::map<SOCKET, uint32_t> connections_;  // and each one's peer address
     std::vector<std::shared_ptr<Client>> clients_;
     uint32_t nextId_ = 1;
     uint32_t rate_ = 0;

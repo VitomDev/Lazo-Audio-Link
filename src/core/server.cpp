@@ -15,6 +15,8 @@ namespace {
 
 constexpr size_t kMaxHeadBytes = 16 * 1024;
 constexpr size_t kMaxConnections = 32;
+// Browsers open six at most, plus the stream: one device cannot take them all.
+constexpr size_t kMaxConnectionsPerAddress = 12;
 constexpr size_t kMaxListeners = 8;
 constexpr DWORD kHttpTimeoutMs = 30'000;
 // A phone that stops reading for this long is dropped.
@@ -143,7 +145,7 @@ void Server::Stop() {
     if (acceptThread_.joinable()) acceptThread_.join();
 
     std::unique_lock lock(mutex_);
-    for (const SOCKET connection : connections_) shutdown(connection, SD_BOTH);
+    for (const auto& [connection, peer] : connections_) shutdown(connection, SD_BOTH);
     for (const auto& client : clients_) {
         std::lock_guard clientLock(client->mutex);
         client->closing = true;
@@ -304,6 +306,8 @@ void Server::AcceptLoop() {
         const SOCKET connection = accept(listener_, reinterpret_cast<sockaddr*>(&peer), &peerSize);
         if (connection == INVALID_SOCKET) {
             if (!running_) return;
+            // A lasting error (no buffers left, say) must not spin a core.
+            if (WSAGetLastError() != WSAECONNRESET) Sleep(100);
             continue;
         }
         const uint32_t peerAddress = ntohl(peer.sin_addr.s_addr);
@@ -314,11 +318,14 @@ void Server::AcceptLoop() {
         }
         {
             std::lock_guard lock(mutex_);
-            if (!running_ || connections_.size() >= kMaxConnections) {
+            const auto fromPeer = std::count_if(connections_.begin(), connections_.end(),
+                                                [peerAddress](const auto& other) { return other.second == peerAddress; });
+            if (!running_ || connections_.size() >= kMaxConnections ||
+                static_cast<size_t>(fromPeer) >= kMaxConnectionsPerAddress) {
                 closesocket(connection);
                 continue;
             }
-            connections_.insert(connection);
+            connections_.emplace(connection, peerAddress);
         }
         // A stalled phone cannot hold a connection forever.
         const DWORD timeout = kHttpTimeoutMs;
@@ -334,17 +341,36 @@ void Server::AcceptLoop() {
     }
 }
 
+size_t Server::ReceiveHead(SOCKET socket, std::string& buffer) const {
+    const auto setTimeout = [socket](DWORD timeout) {
+        setsockopt(socket, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout));
+    };
+    // An idle connection may wait for its next request, but once one starts
+    // its headers have a deadline: a byte now and then does not extend it.
+    ULONGLONG deadline = buffer.empty() ? 0 : GetTickCount64() + options_.headTimeoutMs;
+    size_t headEnd;
+    while ((headEnd = buffer.find("\r\n\r\n")) == std::string::npos) {
+        if (buffer.size() > kMaxHeadBytes) break;
+        if (deadline) {
+            const ULONGLONG now = GetTickCount64();
+            if (now >= deadline) break;
+            setTimeout(static_cast<DWORD>(deadline - now));
+        }
+        char chunk[4096];
+        const int received = recv(socket, chunk, sizeof(chunk), 0);
+        if (received <= 0) break;
+        buffer.append(chunk, static_cast<size_t>(received));
+        if (!deadline) deadline = GetTickCount64() + options_.headTimeoutMs;
+    }
+    setTimeout(kHttpTimeoutMs);
+    return headEnd;
+}
+
 void Server::Serve(SOCKET socket, uint32_t peer) {
     std::string buffer;
     while (running_) {
-        size_t headEnd;
-        while ((headEnd = buffer.find("\r\n\r\n")) == std::string::npos) {
-            if (buffer.size() > kMaxHeadBytes) return;
-            char chunk[4096];
-            const int received = recv(socket, chunk, sizeof(chunk), 0);
-            if (received <= 0) return;
-            buffer.append(chunk, static_cast<size_t>(received));
-        }
+        const size_t headEnd = ReceiveHead(socket, buffer);
+        if (headEnd == std::string::npos) return;
         const auto request = ParseRequestHead(std::string_view(buffer).substr(0, headEnd));
         // Nothing the page sends has a body.
         if (!request || request->contentLength > 0) {
