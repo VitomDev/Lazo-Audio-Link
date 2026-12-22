@@ -397,6 +397,12 @@ void TrayApp::CheckNetworkAndIdle() {
     }
     if (now - lastNetworkCheck_ < kNetworkCheckMs) return;
     lastNetworkCheck_ = now;
+    // Right after a network change the new address may not take connections
+    // yet, or the port may be free again by now.
+    if (state_ == StreamState::PortBusy) {
+        StartServer();
+        return;
+    }
     if (state_ != StreamState::Streaming && state_ != StreamState::NoNetwork) return;
     const auto address = FindLocalAddress();
     // Joined a network, or moved to another one: listen on the new address.
