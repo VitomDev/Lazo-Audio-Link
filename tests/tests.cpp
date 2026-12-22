@@ -867,6 +867,15 @@ TEST(RespectsTheUsersMute) {
     // Muted before Lazo came: it stays so afterwards.
     CHECK(!pc.keeper.Update(pc.settings, L"speakers"));
     CHECK(!pc.keeper.Stop(pc.settings) && pc.muted[L"speakers"]);
+    // If they unmute it while listening, the first time is enough...
+    pc.keeper.Update(pc.settings, L"speakers");
+    pc.muted[L"speakers"] = false;
+    CHECK(!pc.keeper.Update(pc.settings, L"speakers") && !pc.muted[L"speakers"]);
+    // ...until the next time someone listens.
+    pc.keeper.Stop(pc.settings);
+    CHECK(pc.keeper.Update(pc.settings, L"speakers") && pc.muted[L"speakers"]);
+    pc.keeper.Stop(pc.settings);
+    CHECK(!pc.muted[L"speakers"]);
     // Unmuted by the user while listening: not muted again...
     pc.keeper.Update(pc.settings, L"hdmi");
     pc.muted[L"hdmi"] = false;

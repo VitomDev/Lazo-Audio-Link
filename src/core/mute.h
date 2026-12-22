@@ -31,7 +31,8 @@ public:
 private:
     GetMuted get_;
     SetMuted set_;
-    // The user turned this one's sound back on while listening: leave it so.
+    // This one's switch is the user's while listening: they turned the sound
+    // back on, or had it muted already and may turn it on.
     std::wstring released_;
 };
 

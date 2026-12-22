@@ -43,8 +43,11 @@ bool MuteKeeper::Update(Settings& settings, const std::wstring& wanted) {
     const auto state = get_(wanted);
     if (!state) return changed();
     const bool ours = std::erase(pending, wanted) > 0;
-    // Muted already: by Lazo before it went away, or by the user, who keeps it.
-    if (*state ? ours : set_(wanted, true)) muted = wanted;
+    if (*state && !ours) {
+        released_ = wanted;  // Muted by the user, who keeps it.
+    } else if (*state || set_(wanted, true)) {
+        muted = wanted;  // By Lazo: now, or before it went away.
+    }
     return changed();
 }
 
