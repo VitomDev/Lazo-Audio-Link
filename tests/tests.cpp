@@ -985,6 +985,23 @@ TEST(ServerIgnoresLinkRequestsFromOtherSites) {
     CHECK(!test.server.PendingLinkRequest());
 }
 
+TEST(ServerStopsAtOnceWithAStalledPhone) {
+    TestServer test;
+    test.server.SetFormat(48000, 480);
+    WsClient phone;
+    CHECK(phone.Open(test.port(), test.ws(), "", 4096));
+    const std::vector<int16_t> packet(480 * 2, 1234);
+    // It reads nothing: the PC's send ends up waiting.
+    for (int i = 0; i < 100; ++i) {
+        for (int n = 0; n < 10; ++n) test.server.Broadcast(packet.data(), 480);
+        Sleep(10);
+    }
+    CHECK(test.server.ListenerCount() == 1);
+    const ULONGLONG start = GetTickCount64();
+    test.server.Stop();
+    CHECK(GetTickCount64() - start < 2000);
+}
+
 TEST(ServerRefusesBadUpgrades) {
     TestServer test;
     CHECK(Request(test.port(), UpgradeRequest("/ws?t=nope", test.port())).status == 403);

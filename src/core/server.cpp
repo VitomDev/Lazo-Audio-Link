@@ -156,7 +156,12 @@ void Server::Stop() {
     }
     // Requests still waiting for the PC's answer end now.
     requestAnswered_.notify_all();
-    idle_.wait(lock, [this] { return connections_.empty(); });
+    // The shutdown ends reads and refuses new sends, but a send already
+    // waiting for a stalled phone goes on: cancel it. Each socket is only
+    // closed by its own thread, which needs this lock to do it.
+    do {
+        for (const auto& [connection, peer] : connections_) CancelIoEx(reinterpret_cast<HANDLE>(connection), nullptr);
+    } while (!idle_.wait_for(lock, std::chrono::milliseconds(100), [this] { return connections_.empty(); }));
 }
 
 std::wstring Server::Address() const {
