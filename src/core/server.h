@@ -53,6 +53,10 @@ struct ServerOptions {
     bool allowLoopback = false;  // tests talk to 127.0.0.1
     // From the first byte of a request to the end of its headers.
     DWORD headTimeoutMs = 10'000;
+    // A listener that sends nothing for this long gets a ping, and is dropped
+    // when the answer takes longer than the second.
+    DWORD pingAfterMs = 20'000;
+    DWORD pongTimeoutMs = 60'000;
 };
 
 // The small HTTP and WebSocket server the phone talks to: it serves the page

@@ -33,6 +33,7 @@
 #include <filesystem>
 #include <functional>
 #include <iostream>
+#include <memory>
 #include <string>
 #include <thread>
 #include <vector>
@@ -1011,6 +1012,43 @@ TEST(ServerMovesToTheNextFreePort) {
     TestServer second(18800);
     CHECK(first.port() == 18800);
     CHECK(second.port() == 18801);
+}
+
+TEST(ServerDropsSilentListeners) {
+    ServerOptions options;
+    options.pingAfterMs = 200;
+    options.pongTimeoutMs = 400;
+    TestServer test(18765, "", options);
+    WsClient alive;
+    WsClient gone;
+    CHECK(alive.Open(test.port(), test.ws()));
+    CHECK(gone.Open(test.port(), test.ws()));
+    CHECK(WaitFor([&] { return test.server.ListenerCount() == 2; }));
+    // One answers its pings, as every browser does, and stays; the other
+    // keeps its connection open but never answers.
+    for (int i = 0; i < 5; ++i) {
+        CHECK(alive.Next().opcode == websocket::kPing);
+        alive.SendFrame(websocket::kPong, "");
+    }
+    CHECK(test.server.ListenerCount() == 1);
+    CHECK(gone.Next().opcode == websocket::kPing);
+    CHECK(gone.Next().opcode == 0xFF);
+}
+
+TEST(ServerNeverExceedsTheListenerLimit) {
+    TestServer test;
+    std::vector<std::unique_ptr<WsClient>> phones;
+    std::vector<std::thread> threads;
+    std::atomic<int> accepted{0};
+    for (int i = 0; i < 12; ++i) phones.push_back(std::make_unique<WsClient>());
+    for (auto& phone : phones) {
+        threads.emplace_back([&] {
+            if (phone->Open(test.port(), test.ws())) ++accepted;
+        });
+    }
+    for (auto& thread : threads) thread.join();
+    CHECK(accepted == 8 && test.server.ListenerCount() == 8);
+    for (const auto& phone : phones) CHECK(phone->handshake.starts_with("HTTP/1.1 101") || phone->handshake.starts_with("HTTP/1.1 503"));
 }
 
 TEST(ServerLimitsConnectionsPerDevice) {

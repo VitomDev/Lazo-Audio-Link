@@ -431,31 +431,40 @@ void Server::ServeWebSocket(SOCKET socket, const RequestHead& request, uint32_t 
         return;
     }
 
+    // Checked, set up and added under one lock, so neither the limit nor a
+    // format change can slip in between. The frames queued meanwhile wait for
+    // the handshake: only this thread sends them.
     auto client = std::make_shared<Client>();
+    bool full = false;
     {
         std::lock_guard lock(mutex_);
-        if (clients_.size() >= kMaxListeners) {
-            SendError(socket, 503);
-            return;
+        full = clients_.size() >= kMaxListeners;
+        if (!full) {
+            client->info.id = nextId_++;
+            client->info.device = DeviceNameFromUserAgent(request.userAgent);
+            client->info.address = peer;
+            client->info.since = GetTickCount64();
+            client->info.saver = QueryParam(request.query, "q").value_or("") == "saver";
+            if (client->info.saver &&
+                std::none_of(clients_.begin(), clients_.end(), [](const auto& other) { return other->info.saver; })) {
+                saverDownsampler_.Reset();
+            }
+            if (rate_) {
+                client->configured = true;
+                const auto frame = std::make_shared<const std::string>(ConfigFrame(client->info.saver));
+                client->queue.push_back(frame);
+                client->queuedBytes = frame->size();
+            }
+            clients_.push_back(client);
         }
-        client->info.id = nextId_++;
-        client->info.device = DeviceNameFromUserAgent(request.userAgent);
-        client->info.address = peer;
-        client->info.since = GetTickCount64();
-        client->info.saver = QueryParam(request.query, "q").value_or("") == "saver";
-        if (client->info.saver && std::none_of(clients_.begin(), clients_.end(), [](const auto& other) { return other->info.saver; })) {
-            saverDownsampler_.Reset();
-        }
-        if (rate_) {
-            client->configured = true;
-            const auto frame = std::make_shared<const std::string>(ConfigFrame(client->info.saver));
-            client->queue.push_back(frame);
-            client->queuedBytes = frame->size();
-        }
+    }
+    if (full) {
+        SendError(socket, 503);
+        return;
     }
 
     const std::string handshake = websocket::HandshakeResponse(request.webSocketKey);
-    if (!SendAll(socket, handshake.data(), handshake.size())) return;
+    bool open = SendAll(socket, handshake.data(), handshake.size());
     // Every packet leaves at once; a small socket buffer keeps a slow phone's
     // backlog visible to the queue above, where packets can be skipped.
     BOOL noDelay = TRUE;
@@ -465,15 +474,15 @@ void Server::ServeWebSocket(SOCKET socket, const RequestHead& request, uint32_t 
     const DWORD sendTimeout = kSendTimeoutMs;
     setsockopt(socket, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&sendTimeout), sizeof(sendTimeout));
 
-    {
-        std::lock_guard lock(mutex_);
-        clients_.push_back(client);
-    }
-    Notify();
+    if (open) Notify();
 
     std::string incoming;
     std::vector<std::shared_ptr<const std::string>> batch;
-    bool open = true;
+    // A phone that left without closing (out of range, asleep) would stay
+    // listed for good. Browsers answer pings on their own, also with the
+    // screen locked, so only one that is really gone stays silent.
+    ULONGLONG lastReceived = GetTickCount64();
+    ULONGLONG pingSent = 0;
     while (open && running_) {
         {
             std::unique_lock lock(client->mutex);
@@ -492,6 +501,15 @@ void Server::ServeWebSocket(SOCKET socket, const RequestHead& request, uint32_t 
         batch.clear();
         if (!open) break;
 
+        const ULONGLONG now = GetTickCount64();
+        if (pingSent) {
+            if (now - pingSent > options_.pongTimeoutMs) break;
+        } else if (now - lastReceived > options_.pingAfterMs) {
+            const std::string ping = websocket::EncodeFrame(websocket::kPing, {});
+            if (!SendAll(socket, ping.data(), ping.size())) break;
+            pingSent = now;
+        }
+
         // Anything from the page? Never wait for it here.
         fd_set readable;
         FD_ZERO(&readable);
@@ -501,6 +519,8 @@ void Server::ServeWebSocket(SOCKET socket, const RequestHead& request, uint32_t 
         char chunk[1024];
         const int received = recv(socket, chunk, sizeof(chunk), 0);
         if (received <= 0) break;
+        lastReceived = now;
+        pingSent = 0;
         incoming.append(chunk, static_cast<size_t>(received));
         websocket::Frame frame;
         websocket::ParseResult result;
