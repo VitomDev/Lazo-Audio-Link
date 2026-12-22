@@ -104,12 +104,20 @@ public:
     // (or a minute passes): the link is never handed out on its own, or
     // anyone on the network could have it and "New link" could not lock a
     // device out.
+    // After a no, the same device has to wait before it can ask again, longer
+    // each time.
     std::optional<LinkRequest> PendingLinkRequest() const;
+    // False once the request was answered or gave up waiting.
+    bool IsLinkRequestWaiting(uint32_t id) const;
     void AnswerLinkRequest(uint32_t id, bool allow);
 
 private:
     struct Client;
     struct PendingRequest;
+    struct Refusal {
+        int count = 0;
+        ULONGLONG until = 0;  // GetTickCount64
+    };
     bool HandleLinkRequest(SOCKET socket, const RequestHead& request, uint32_t peer);
 
     void AcceptLoop();
@@ -142,6 +150,7 @@ private:
     ULONGLONG lastListening_ = 0;
     std::vector<std::shared_ptr<PendingRequest>> requests_;
     std::condition_variable requestAnswered_;
+    std::map<uint32_t, Refusal> refusals_;  // by address; a new link keeps them
 };
 
 }  // namespace lazo

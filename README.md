@@ -65,7 +65,7 @@ Uninstalling (Settings → Apps) removes Lazo, its startup entry and its setting
 | Send only one app | **Settings** → **Send the sound of** → pick the app under **Only one app** |
 | Copy the link | **Copy link** in the window, or right-click the tray icon → **Copy link** |
 | Stop old links from working | **New link** (devices must use the new code or link) |
-| Link changed on a device | Tap **Get the new link** on its page and click **Yes** on the PC: no need to scan the code again |
+| Link changed on a device | Tap **Get the new link** on its page and click **Allow** on the PC: no need to scan the code again |
 | Pause or resume streaming | **Pause streaming** in the window, or from the tray icon's menu |
 | Keep Lazo running | Close the window: Lazo stays in the notification area |
 | Open the window again | Click the tray icon, or start Lazo again |

@@ -4,6 +4,7 @@
 // tested without sockets.
 
 #include <cstdint>
+#include <initializer_list>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -31,6 +32,12 @@ std::optional<RequestHead> ParseRequestHead(std::string_view head);
 
 // True when the request asks for a WebSocket this server can accept.
 bool IsWebSocketUpgrade(const RequestHead& request);
+
+// True when a page served from `host` ("192.168.1.20:8765", as in the Host
+// header) sent the request, and `host` is one of `ownHosts`. A page of
+// another website fails the first check; one whose name was pointed at the
+// PC's address, the second.
+bool IsFromOwnPage(const RequestHead& request, std::initializer_list<std::string_view> ownHosts);
 
 // Percent-decoding; '+' becomes a space when `plusIsSpace` (query strings).
 std::string UrlDecode(std::string_view text, bool plusIsSpace = true);

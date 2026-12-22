@@ -103,6 +103,29 @@ HICON CreateLiveIcon(HICON base, int size) {
     return result;
 }
 
+// The question about a page that wants the new link. It closes itself when
+// the request stops waiting: an answer would no longer reach the device.
+struct LinkQuestion {
+    const Server* server = nullptr;
+    uint32_t id = 0;
+    bool expired = false;
+};
+
+constexpr int kAllowButton = 100;
+constexpr int kRefuseButton = 101;
+
+HRESULT CALLBACK LinkQuestionProc(HWND dialog, UINT notification, WPARAM, LPARAM, LONG_PTR data) {
+    auto* question = reinterpret_cast<LinkQuestion*>(data);
+    if (notification == TDN_CREATED) {
+        SetWindowPos(dialog, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+        SetForegroundWindow(dialog);
+    } else if (notification == TDN_TIMER && !question->expired && !question->server->IsLinkRequestWaiting(question->id)) {
+        question->expired = true;
+        SendMessageW(dialog, TDM_CLICK_BUTTON, kRefuseButton, 0);
+    }
+    return S_OK;
+}
+
 bool CopyToClipboard(HWND owner, const std::wstring& text) {
     if (!OpenClipboard(owner)) return false;
     EmptyClipboard();
@@ -323,14 +346,30 @@ void TrayApp::AnswerLinkRequests() {
     if (askingAboutLink_) return;
     askingAboutLink_ = true;
     while (const auto request = server_.PendingLinkRequest()) {
-        const std::wstring question = request->device + L" (" + FormatIPv4(request->address) +
-                                      L") is asking for Lazo's link to listen.\n\n"
-                                      L"Allow it only if it's a device you know.";
-        HWND owner = mainWindow_.IsVisible() ? mainWindow_.window() : nullptr;
-        const int answer = MessageBoxW(owner, question.c_str(), L"Lazo Audio Link · Allow this device?",
-                                       MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2 | MB_SETFOREGROUND | MB_TOPMOST);
-        if (exiting_) break;
-        server_.AnswerLinkRequest(request->id, answer == IDYES);
+        const std::wstring content = request->device + L" (" + FormatIPv4(request->address) +
+                                     L") is asking for Lazo's link to listen.\n\n"
+                                     L"Allow it only if it's a device you know.";
+        // Its own buttons: the common Yes and No follow the Windows language,
+        // and the page tells the user to click Allow.
+        const TASKDIALOG_BUTTON buttons[] = {{kAllowButton, L"Allow"}, {kRefuseButton, L"Don't allow"}};
+        LinkQuestion question{&server_, request->id};
+        TASKDIALOGCONFIG config{sizeof(config)};
+        config.hwndParent = mainWindow_.IsVisible() ? mainWindow_.window() : nullptr;
+        config.hInstance = instance_;
+        config.dwFlags = TDF_CALLBACK_TIMER | TDF_POSITION_RELATIVE_TO_WINDOW;
+        config.pszWindowTitle = L"Lazo Audio Link";
+        config.pszMainInstruction = L"Allow this device?";
+        config.pszContent = content.c_str();
+        config.cButtons = static_cast<UINT>(std::size(buttons));
+        config.pButtons = buttons;
+        config.nDefaultButton = kRefuseButton;
+        config.pfCallback = LinkQuestionProc;
+        config.lpCallbackData = reinterpret_cast<LONG_PTR>(&question);
+        int answer = 0;
+        const HRESULT shown = TaskDialogIndirect(&config, &answer, nullptr, nullptr);
+        // Without a dialog nobody can answer; the request times out by itself.
+        if (exiting_ || FAILED(shown)) break;
+        if (!question.expired) server_.AnswerLinkRequest(request->id, answer == kAllowButton);
     }
     askingAboutLink_ = false;
 }

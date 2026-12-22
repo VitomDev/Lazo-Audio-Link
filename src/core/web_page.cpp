@@ -314,13 +314,16 @@ $('#getLink').onclick = async () => {
   linkNote('Click Allow on the PC.');
   let message = 'Can\u2019t reach the PC. Is it on the same network?';
   try {
-    const r = await fetch('/api/link', { method: 'POST', cache: 'no-store' });
+    // With the page's no-referrer policy some browsers would send "Origin:
+    // null", which the PC refuses.
+    const r = await fetch('/api/link', { method: 'POST', cache: 'no-store', referrerPolicy: 'same-origin' });
     if (r.ok) {
       const { link } = await r.json();
       if (link) { linkNote('Opening the new link\u2026'); location.replace(link); return; }
     }
     message = r.status === 403 ? 'The PC didn\u2019t allow it.'
             : r.status === 408 ? 'No answer from the PC. Try again.'
+            : r.status === 429 && r.headers.get('Retry-After') ? 'The PC didn\u2019t allow it. Wait a while before asking again.'
             : r.status === 429 ? 'The PC is already being asked. Answer it there.'
             : message;
   } catch {}

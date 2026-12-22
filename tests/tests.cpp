@@ -271,6 +271,23 @@ TEST(RecognizesOnlyValidUpgrades) {
         "Sec-WebSocket-Version: 13")));
 }
 
+TEST(RecognizesItsOwnPage) {
+    const auto from = [](const std::string& host, const std::string& origin) {
+        std::string head = "POST /api/link HTTP/1.1\r\nHost: " + host;
+        if (!origin.empty()) head += "\r\nOrigin: " + origin;
+        return IsFromOwnPage(*ParseRequestHead(head), {"192.168.1.20:8765", "lazo-pc.local:8765"});
+    };
+    CHECK(from("192.168.1.20:8765", "http://192.168.1.20:8765"));
+    CHECK(from("Lazo-PC.local:8765", "http://lazo-pc.local:8765"));
+    CHECK(!from("192.168.1.20:8765", ""));
+    CHECK(!from("192.168.1.20:8765", "null"));
+    CHECK(!from("192.168.1.20:8765", "http://evil.example"));
+    CHECK(!from("192.168.1.20:8765", "http://192.168.1.20:9000"));
+    // A name of someone else that resolves to the PC.
+    CHECK(!from("evil.example:8765", "http://evil.example:8765"));
+    CHECK(!from("", "http://"));
+}
+
 TEST(RejectsMalformedRequests) {
     CHECK(!ParseRequestHead("GARBAGE"));
     CHECK(!ParseRequestHead("GET nothing HTTP/1.1"));
@@ -812,15 +829,16 @@ TEST(ServerRequiresTheToken) {
     CHECK(icon.status == 200 && icon.body == "\x89PNG-test");
 }
 
-std::string Post(const std::string& target) {
-    return "POST " + target + " HTTP/1.1\r\nHost: x\r\nUser-Agent: Mozilla/5.0 (iPhone)\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+std::string Post(const std::string& target, int port, const std::string& origin = "http://127.0.0.1:18765") {
+    return "POST " + target + " HTTP/1.1\r\nHost: 127.0.0.1:" + std::to_string(port) + "\r\nOrigin: " + origin +
+           "\r\nUser-Agent: Mozilla/5.0 (iPhone)\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
 }
 
 // Asks for the link on another thread; the answer comes from the "PC".
 struct LinkAsk {
     Response response;
     std::thread thread;
-    explicit LinkAsk(int port) : thread([this, port] { response = Request(port, Post("/api/link")); }) {}
+    explicit LinkAsk(int port) : thread([this, port] { response = Request(port, Post("/api/link", port)); }) {}
     ~LinkAsk() {
         if (thread.joinable()) thread.join();
     }
@@ -850,6 +868,10 @@ TEST(ServerGivesTheLinkOnlyWhenThePcAllows) {
         CHECK(response.status == 403 && response.body.find(kToken) == std::string::npos);
     }
     CHECK(!test.server.PendingLinkRequest());
+    // After a no, asking again right away does not bother the PC.
+    const Response again = Request(test.port(), Post("/api/link", test.port()));
+    CHECK(again.status == 429 && again.head.find("Retry-After: ") != std::string::npos);
+    CHECK(!test.server.PendingLinkRequest());
     // GET is not a way in.
     CHECK(Request(test.port(), Get("/api/link")).status == 405);
 }
@@ -859,13 +881,24 @@ TEST(ServerAsksOncePerDeviceAndGivesUpWhenStopped) {
     LinkAsk first(test.port());
     CHECK(WaitFor([&] { return test.server.PendingLinkRequest().has_value(); }));
     // The same device asking again while the PC decides is turned away.
-    CHECK(Request(test.port(), Post("/api/link")).status == 429);
+    const Response second = Request(test.port(), Post("/api/link", test.port()));
+    CHECK(second.status == 429 && second.head.find("Retry-After") == std::string::npos);
+    const uint32_t id = test.server.PendingLinkRequest()->id;
+    CHECK(test.server.IsLinkRequestWaiting(id));
     // Stopping (a new link, a pause) ends the wait at once, without the link.
     const ULONGLONG start = GetTickCount64();
     test.server.Stop();
     const Response response = first.Wait();
     CHECK(GetTickCount64() - start < 5000);
     CHECK(response.status != 200 && response.body.find(kToken) == std::string::npos);
+    CHECK(!test.server.IsLinkRequestWaiting(id));
+}
+
+TEST(ServerIgnoresLinkRequestsFromOtherSites) {
+    TestServer test;
+    CHECK(Request(test.port(), Post("/api/link", test.port(), "http://evil.example")).status == 403);
+    CHECK(Request(test.port(), Post("/api/link", test.port(), "null")).status == 403);
+    CHECK(!test.server.PendingLinkRequest());
 }
 
 TEST(ServerRefusesBadUpgrades) {

@@ -114,6 +114,12 @@ bool IsWebSocketUpgrade(const RequestHead& request) {
            request.webSocketVersion == "13" && request.webSocketKey.size() == 24;
 }
 
+bool IsFromOwnPage(const RequestHead& request, std::initializer_list<std::string_view> ownHosts) {
+    if (request.host.empty() || !EqualsNoCase(request.origin, "http://" + request.host)) return false;
+    return std::any_of(ownHosts.begin(), ownHosts.end(),
+                       [&](std::string_view host) { return EqualsNoCase(request.host, host); });
+}
+
 std::string UrlDecode(std::string_view text, bool plusIsSpace) {
     std::string result;
     result.reserve(text.size());

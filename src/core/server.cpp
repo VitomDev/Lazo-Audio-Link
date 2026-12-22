@@ -31,6 +31,9 @@ constexpr size_t kMaxIncomingFrame = 4096;
 // Pages asking for the new link: how many may wait, and for how long.
 constexpr size_t kMaxLinkRequests = 4;
 constexpr DWORD kLinkRequestTimeoutMs = 60'000;
+// The wait after a refusal: a minute, doubling up to about an hour.
+constexpr ULONGLONG kRefusalWaitMs = 60'000;
+constexpr int kMaxRefusalDoublings = 6;
 
 constexpr char kCommonHeaders[] =
     "Cache-Control: no-store\r\n"
@@ -257,30 +260,62 @@ std::optional<LinkRequest> Server::PendingLinkRequest() const {
     return std::nullopt;
 }
 
+bool Server::IsLinkRequestWaiting(uint32_t id) const {
+    std::lock_guard lock(mutex_);
+    return std::any_of(requests_.begin(), requests_.end(),
+                       [id](const auto& request) { return request->info.id == id && request->answer < 0; });
+}
+
 void Server::AnswerLinkRequest(uint32_t id, bool allow) {
     std::lock_guard lock(mutex_);
     for (const auto& request : requests_) {
-        if (request->info.id == id && request->answer < 0) request->answer = allow ? 1 : 0;
+        if (request->info.id != id || request->answer >= 0) continue;
+        request->answer = allow ? 1 : 0;
+        if (allow) {
+            refusals_.erase(request->info.address);
+        } else {
+            Refusal& refusal = refusals_[request->info.address];
+            refusal.until = GetTickCount64() + (kRefusalWaitMs << std::min(refusal.count, kMaxRefusalDoublings));
+            ++refusal.count;
+        }
     }
     requestAnswered_.notify_all();
 }
 
 bool Server::HandleLinkRequest(SOCKET socket, const RequestHead& request, uint32_t peer) {
+    // It cannot ask for the token (the page has an old one), so it must come
+    // from Lazo's own page: no other website may bring up the question.
+    const std::string port = ":" + std::to_string(port_);
+    const std::string byAddress = ToUtf8(FormatIPv4(options_.address)) + port;
+    const std::string byName = options_.hostName + port;
+    if (!IsFromOwnPage(request, {byAddress, byName})) return SendError(socket, 403);
+
     auto pending = std::make_shared<PendingRequest>();
+    bool busy = false;
+    ULONGLONG waitMs = 0;
     {
         std::lock_guard lock(mutex_);
+        const auto refusal = refusals_.find(peer);
+        const ULONGLONG now = GetTickCount64();
+        if (refusal != refusals_.end() && refusal->second.until > now) waitMs = refusal->second.until - now;
         // One question at a time per device, and a few at most: nobody can
         // bury the PC under dialogs.
         const bool asking = std::any_of(requests_.begin(), requests_.end(),
                                         [peer](const auto& other) { return other->info.address == peer; });
-        if (asking || requests_.size() >= kMaxLinkRequests) {
-            return SendResponse(socket, 429, "application/json", "{\"error\":\"busy\"}", false);
+        busy = asking || requests_.size() >= kMaxLinkRequests;
+        if (!busy && !waitMs) {
+            pending->info.id = nextId_++;
+            pending->info.device = DeviceNameFromUserAgent(request.userAgent);
+            pending->info.address = peer;
+            requests_.push_back(pending);
         }
-        pending->info.id = nextId_++;
-        pending->info.device = DeviceNameFromUserAgent(request.userAgent);
-        pending->info.address = peer;
-        requests_.push_back(pending);
     }
+    if (waitMs) {
+        // The page tells the two 429 apart by this header.
+        return SendResponse(socket, 429, "application/json", "{\"error\":\"refused\"}", false,
+                            "Retry-After: " + std::to_string((waitMs + 999) / 1000) + "\r\n");
+    }
+    if (busy) return SendResponse(socket, 429, "application/json", "{\"error\":\"busy\"}", false);
     Notify(ServerEvent::LinkRequested);
 
     int answer;
