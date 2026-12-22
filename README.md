@@ -30,7 +30,7 @@ Watching a video on a desktop PC without Bluetooth? Open Lazo, scan its QR code 
 - 🔒 **Private by design**
   - Every connection needs the secret key in the QR code. **New link** changes it at once
   - A device with an old link can ask for the new one, but only gets it if you allow it on the PC
-  - Only devices on your private network (home Wi-Fi) can connect, and only Lazo's own page can open the audio stream
+  - Only devices with a private (local network) address can connect, and only Lazo's own page can open the audio stream
   - Optionally pauses after 15, 30 or 60 minutes with nobody listening
   - The PC's sound is only recorded while a device is listening
 - 🏠 **A link that lasts**: it uses the PC's name (`lazo-<your-pc>.local`) instead of its IP, so a page saved to your home screen keeps working when the router gives the PC another address
@@ -51,6 +51,14 @@ Download `LazoSetup.exe` from [Releases](https://github.com/VitomDev/Lazo-Audio-
 - Lazo doesn't start with Windows unless you turn it on in **Settings**
 
 Uninstalling (Settings → Apps) removes Lazo, its startup entry and its settings.
+
+---
+
+## 🔓 What it doesn't protect
+
+- The page and the sound travel as **plain HTTP, without encryption**. Someone on the same network who can capture its traffic could hear the sound and see the link's secret key
+- A private address **doesn't mean a home network**: hotels, cafés, offices and universities use the same kind. Lazo can't tell them apart, so there other people's devices can reach it too, though they still need the key
+- On a network you don't trust, choose **Pause streaming** or exit Lazo. If someone may have seen the link, use **New link**
 
 ---
 
